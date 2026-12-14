@@ -1,0 +1,6 @@
+VulnTracker API: {{ include "vulntracker.fullname" . }} in namespace {{ .Release.Namespace }}.
+
+The pod starts only after External Secrets Operator has created its key Secret:
+  kubectl -n {{ .Release.Namespace }} get externalsecret {{ include "vulntracker.fullname" . }}
+
+Public URL: {{ .Values.publicBaseUrl }} (routes: /auth, /scans, /share)
