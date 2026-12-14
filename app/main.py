@@ -1,17 +1,19 @@
+import hashlib
 import logging
+import secrets
 import traceback
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import List, Optional
 
 import httpx
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, status
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 import models
 from auth import create_access_token, get_current_user, get_password_hash, verify_password
-from config import NOTIFY_SERVICE_URL
+from config import NOTIFY_SERVICE_URL, PUBLIC_BASE_URL, SHARE_LINK_TTL_HOURS
 from database import engine, get_db, search_scans_by_query
 
 logging.basicConfig(level=logging.INFO)
@@ -107,6 +109,29 @@ class ScanOut(BaseModel):
         from_attributes = True
 
 
+class ShareCreate(BaseModel):
+    password: Optional[str] = Field(default=None, min_length=8, max_length=72)
+
+
+class ShareCreated(BaseModel):
+    share_url: str
+
+
+class SharedScanOut(BaseModel):
+    # What an outside reader may see: no internal ids, no owner
+    title: str
+    description: Optional[str]
+    severity: str
+    status: str
+    cve_id: Optional[str]
+    affected_component: str
+    remediation_notes: Optional[str]
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
@@ -120,6 +145,10 @@ def _fire_notify(event: str, payload: dict) -> None:
         )
     except Exception as exc:
         logger.warning("Notification service unreachable: %s", exc)
+
+
+def _hash_share_token(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
 
 
 # ---------------------------------------------------------------------------
@@ -270,6 +299,60 @@ def delete_scan(
         raise HTTPException(status_code=404, detail="Scan not found")
     db.delete(scan)
     db.commit()
+
+
+# ---------------------------------------------------------------------------
+# Shared report links
+# ---------------------------------------------------------------------------
+
+@app.post("/scans/{scan_id}/share", response_model=ShareCreated, status_code=201)
+def create_share_link(
+    scan_id: int,
+    payload: Optional[ShareCreate] = None,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    scan = db.query(models.ScanResult).filter(
+        models.ScanResult.id == scan_id,
+        models.ScanResult.owner_id == current_user.id,
+    ).first()
+    if not scan:
+        raise HTTPException(status_code=404, detail="Scan not found")
+
+    token = secrets.token_urlsafe(32)
+    password = payload.password if payload else None
+    link = models.ShareLink(
+        token_hash=_hash_share_token(token),
+        scan_id=scan.id,
+        created_by=current_user.id,
+        password_hash=get_password_hash(password) if password else None,
+        expires_at=datetime.utcnow() + timedelta(hours=SHARE_LINK_TTL_HOURS),
+    )
+    db.add(link)
+    db.commit()
+    logger.info("Share link %s created for scan %s by user %s", link.id, scan.id, current_user.id)
+    return {"share_url": f"{PUBLIC_BASE_URL}/share/{token}"}
+
+
+@app.get("/share/{token}", response_model=SharedScanOut)
+def read_shared_scan(
+    token: str,
+    response: Response,
+    password: Optional[str] = Query(default=None, max_length=72),
+    db: Session = Depends(get_db),
+):
+    link = db.query(models.ShareLink).filter(
+        models.ShareLink.token_hash == _hash_share_token(token),
+    ).first()
+    if not link or link.expires_at <= datetime.utcnow() or link.scan is None:
+        raise HTTPException(status_code=404, detail="Share link not found or expired")
+    if link.password_hash and not (password and verify_password(password, link.password_hash)):
+        raise HTTPException(status_code=401, detail="Password required or incorrect")
+
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    logger.info("Share link %s opened", link.id)
+    return link.scan
 
 
 # ---------------------------------------------------------------------------
