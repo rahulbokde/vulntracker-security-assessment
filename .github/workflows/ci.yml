@@ -15,10 +15,12 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
 
@@ -32,15 +34,19 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Node.js 20
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: "20"
+          persist-credentials: false
 
-      - name: Install dependencies
-        run: npm install
+      # Node.js 20 reached end of life in April 2026; 24 is a supported LTS release
+      - name: Set up Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Install dependencies (exactly as locked)
+        run: npm ci
         working-directory: notify
 
       - name: Run tests
@@ -100,6 +106,35 @@ jobs:
           url=$(curl -fsS -X POST "$base/scans/$scan/share" -H "Authorization: Bearer $token" | field share_url)
           curl -fsS "$url" | grep -q '"CI smoke finding"'
           echo "share link served by the container"
+          protected=$(curl -fsS -X POST "$base/scans/$scan/share" -H "Authorization: Bearer $token" \
+            -H 'Content-Type: application/json' -d '{"password":"ci-share-password"}' | field share_url)
+          code=$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Share-Password: wrong-password' "$protected")
+          if [ "$code" != 401 ]; then echo "wrong share password returned $code"; exit 1; fi
+          curl -fsS -H 'X-Share-Password: ci-share-password' "$protected" | grep -q '"CI smoke finding"'
+          echo "password-protected share link served by the container"
+          printf '%s\n' "$url" "$protected" > share-urls.txt
+
+      - name: An unsigned token (alg "none") is refused without revealing the key
+        run: |
+          set -euo pipefail
+          b64url() { printf '%s' "$1" | base64 -w0 | tr '+/' '-_' | tr -d '='; }
+          forged="$(b64url '{"alg":"none","typ":"JWT"}').$(b64url '{"sub":"ci","exp":4102444800}')."
+          code=$(curl -s -o forged.json -w '%{http_code}' -H "Authorization: Bearer $forged" http://localhost:8000/scans)
+          cat forged.json; echo
+          if [ "$code" != 401 ]; then echo "forged token returned $code"; exit 1; fi
+          if grep -qF -- "$(cat "$RUNNER_TEMP/jwt-secret-key")" forged.json; then echo "signing key in the response"; exit 1; fi
+          echo "unsigned token refused"
+
+      - name: No passwords or share tokens in the container log
+        run: |
+          set -euo pipefail
+          docker logs vt > vt.log 2>&1
+          for secret in ci-only-password ci-share-password $(sed 's#.*/##' share-urls.txt); do
+            if grep -qF -- "$secret" vt.log; then echo "credential found in the container log"; exit 1; fi
+          done
+          redacted=$(grep -c 'GET /share/\[redacted\]' vt.log || true)
+          if [ "$redacted" -lt 3 ]; then echo "expected the share requests in the access log, redacted"; exit 1; fi
+          echo "container log is clean ($redacted share requests logged as /share/[redacted])"
 
       - name: Container logs
         if: always()
@@ -147,8 +182,10 @@ jobs:
             rendered.yaml
 
   # Security scans. Tool choices and how the results were triaged: docs/findings.md.
-  # Baseline mode: the gate steps report but do not block (continue-on-error) until the
-  # Task 3 fixes are in; then they block the build.
+  # Each scan ends with a gate that blocks the build: Semgrep ERROR findings; high, critical or
+  # unrated advisories in the Python dependencies; image vulnerabilities rated high or critical that
+  # have a fix; any failed Checkov check. npm audit of notify is reported but not gated, because that
+  # service is not deployed (docs/remediation-plan.md).
 
   sast:
     name: sast (Semgrep)
@@ -184,7 +221,6 @@ jobs:
           EOF
 
       - name: Gate - fail on critical (blocking) findings
-        continue-on-error: true  # baseline: report only until the Task 3 fixes
         run: |
           python3 - <<'EOF'
           import json, sys
@@ -240,7 +276,6 @@ jobs:
           EOF
 
       - name: Gate - fail on high or critical CVEs in requirements.txt
-        continue-on-error: true  # baseline: report only until the Task 3 fixes
         run: |
           python3 - <<'EOF'
           import json, sys, urllib.request
@@ -322,6 +357,9 @@ jobs:
           print("vulnerabilities by severity:", dict(counts))
           EOF
 
+      - name: Gate - fail on high or critical vulnerabilities that have a fix
+        run: ./trivy image --scanners vuln --ignore-unfixed --severity HIGH,CRITICAL --exit-code 1 --skip-db-update vulntracker-api:scan
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -372,6 +410,16 @@ jobs:
               print(report.get("check_type"), "passed:", summary.get("passed"), "failed:", summary.get("failed"))
               for c in report.get("results", {}).get("failed_checks", []):
                   print("  FAIL", c["check_id"], c["resource"], "-", c["check_name"])
+          EOF
+
+      - name: Gate - fail on any failed check
+        run: |
+          python3 - <<'EOF'
+          import json, sys
+          data = json.load(open("iac.checkov.json"))
+          failed = sum(r.get("summary", {}).get("failed", 0) for r in (data if isinstance(data, list) else [data]))
+          print(failed, "failed check(s)")
+          sys.exit(1 if failed else 0)
           EOF
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
