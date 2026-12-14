@@ -1,5 +1,7 @@
 # Security Automation Engineer — Take-Home Assignment
 
+> **Candidate solution:** my design notes and run instructions are in [Solution notes](#solution-notes) at the end of this file. The assignment brief below is unchanged.
+
 Welcome. This assignment is designed to reflect the real work of a Lead Security Automation Engineer: extending an existing service, identifying and assessing security risks, remediating them with code, and deploying it securely. There are no trick questions — we are evaluating your depth of knowledge, your judgment under constraints, and your ability to communicate risk.
 
 **Estimated time: 4–6 hours.** We respect your time. If you find yourself going significantly over, scope down rather than rushing.
@@ -215,3 +217,29 @@ We are not grading on volume. We are grading on judgment.
 - **Communication**: Would a non-technical executive understand your summary?
 
 Good luck. If anything in the brief is ambiguous, document your assumption and proceed.
+
+---
+
+## Solution notes
+
+### Shared report links (Task 1)
+
+| Method | Path | Auth | Behaviour |
+| ------ | ---- | ---- | --------- |
+| `POST` | `/scans/{scan_id}/share` | Bearer token, scan owner only | Optional body `{"password": "..."}` (8–72 characters). Returns `{"share_url": "..."}`. Another user's scan returns 404, so scan ids are not confirmed. |
+| `GET` | `/share/{token}` | None (public) | Returns the scan without internal ids or owner. Send `?password=...` when the link has one. Unknown, expired and deleted links all return 404. |
+
+Design choices:
+
+- **`share_url` host:** built from the `PUBLIC_BASE_URL` environment variable (default `http://localhost:8000`). It is never taken from the request's `Host` header, because the caller controls that header.
+- **Token:** 256 random bits from `secrets.token_urlsafe(32)`. Only its SHA-256 hash is stored, so a database leak does not expose live links. It is not a JWT, so it cannot be forged with the app's signing key.
+- **Expiry:** 24 hours (`SHARE_LINK_TTL_HOURS`), checked on every request.
+- **Password:** optional, stored only as a bcrypt hash and never logged.
+- **Scan deletion:** deleting a scan deletes its links. SQLite reuses freed ids, so a leftover link could otherwise open a different, newer scan.
+- **Caching and referrers:** shared data is sent with `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
+- **Tests:** six tests in `tests/test_api.py` cover the points above.
+
+Known gaps in this first version (reviewed in Task 2):
+
+- No limit on password guesses for a protected link.
+- The password travels in the URL, as the brief specifies, so it can end up in server access logs and browser history.
