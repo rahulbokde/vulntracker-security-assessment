@@ -376,7 +376,7 @@ jobs:
 
   publish-reports:
     name: publish reports to reports/
-    # Commits the raw JSON reports when the pushed commit message asks for it:
+    # Commits the raw JSON reports when the subject line of the pushed commit asks for it:
     # [reports:baseline] writes reports/, [reports:final] writes reports/final/.
     if: >-
       github.event_name == 'push' &&
@@ -398,7 +398,13 @@ jobs:
         env:
           HEAD_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
-          if [[ "$HEAD_MESSAGE" == *"[reports:final]"* ]]; then dest=reports/final; label=final; else dest=reports; label=baseline; fi
+          # Only the subject line decides, so a commit body can mention the tags safely
+          subject="${HEAD_MESSAGE%%$'\n'*}"
+          case "$subject" in
+            *"[reports:final]"*) dest=reports/final; label=final ;;
+            *"[reports:baseline]"*) dest=reports; label=baseline ;;
+            *) echo "No report tag in the commit subject, nothing to publish"; exit 0 ;;
+          esac
           mkdir -p "$dest"
           for f in sast.semgrep.json sca.pip-audit.json sca.npm-audit.json container.trivy.json iac.checkov.json; do
             cp "downloaded/$f/$f" "$dest/$f"
