@@ -1,23 +1,48 @@
 import hashlib
 import logging
+import re
 import secrets
 import traceback
 from datetime import datetime, timedelta
 from typing import List, Optional
 
 import httpx
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, Response, status
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 import models
 from auth import create_access_token, get_current_user, get_password_hash, verify_password
-from config import NOTIFY_SERVICE_URL, PUBLIC_BASE_URL, SHARE_LINK_TTL_HOURS
+from config import (
+    NOTIFY_SERVICE_URL,
+    PUBLIC_BASE_URL,
+    SHARE_LINK_MAX_PASSWORD_ATTEMPTS,
+    SHARE_LINK_TTL_HOURS,
+)
 from database import engine, get_db, search_scans_by_query
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+# Share tokens are credentials (and a ?password= may sit next to them), so share URLs are never logged in full
+_SHARE_PATH = re.compile(r"^/+share/", re.IGNORECASE)
+
+
+def _safe_path(path: str) -> str:
+    return "/share/[redacted]" if _SHARE_PATH.match(path) else path
+
+
+class _RedactShareLinks(logging.Filter):
+    # Uvicorn access log arguments: client address, method, path with query string, HTTP version, status
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple) and len(record.args) == 5:
+            client_addr, method, path, http_version, status_code = record.args
+            record.args = (client_addr, method, _safe_path(str(path)), http_version, status_code)
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_RedactShareLinks())
 
 models.Base.metadata.create_all(bind=engine)
 
@@ -343,11 +368,39 @@ def create_share_link(
     return {"share_url": f"{PUBLIC_BASE_URL}/share/{token}"}
 
 
+def _check_share_password(db: Session, link: models.ShareLink, password: Optional[str]) -> None:
+    if not password:
+        raise HTTPException(status_code=401, detail="Password required or incorrect")
+    # Reserve one attempt in a single UPDATE before the bcrypt check, so parallel guesses cannot exceed the limit
+    reserved = (
+        db.query(models.ShareLink)
+        .filter(
+            models.ShareLink.id == link.id,
+            models.ShareLink.failed_attempts < SHARE_LINK_MAX_PASSWORD_ATTEMPTS,
+        )
+        .update({models.ShareLink.failed_attempts: models.ShareLink.failed_attempts + 1}, synchronize_session=False)
+    )
+    db.commit()
+    if not reserved:
+        logger.warning("Share link %s is locked after too many wrong passwords", link.id)
+        raise HTTPException(status_code=404, detail="Share link not found or expired")
+    if not verify_password(password, link.password_hash):
+        logger.warning("Share link %s: wrong password", link.id)
+        raise HTTPException(status_code=401, detail="Password required or incorrect")
+    # Right password: give the reserved attempt back, so only wrong guesses count
+    db.query(models.ShareLink).filter(models.ShareLink.id == link.id).update(
+        {models.ShareLink.failed_attempts: models.ShareLink.failed_attempts - 1}, synchronize_session=False
+    )
+    db.commit()
+
+
 @app.get("/share/{token}", response_model=SharedScanOut)
 def read_shared_scan(
     token: str,
     response: Response,
     password: Optional[str] = Query(default=None, max_length=72),
+    # Preferred over ?password=, because headers are not written to access logs or browser history
+    x_share_password: Optional[str] = Header(default=None, max_length=72),
     db: Session = Depends(get_db),
 ):
     link = db.query(models.ShareLink).filter(
@@ -355,8 +408,8 @@ def read_shared_scan(
     ).first()
     if not link or link.expires_at <= datetime.utcnow() or link.scan is None:
         raise HTTPException(status_code=404, detail="Share link not found or expired")
-    if link.password_hash and not (password and verify_password(password, link.password_hash)):
-        raise HTTPException(status_code=401, detail="Password required or incorrect")
+    if link.password_hash:
+        _check_share_password(db, link, x_share_password or password)
 
     response.headers["Cache-Control"] = "no-store"
     response.headers["Referrer-Policy"] = "no-referrer"

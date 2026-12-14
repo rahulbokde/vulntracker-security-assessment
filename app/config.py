@@ -33,3 +33,5 @@ NOTIFY_SERVICE_URL = os.getenv("NOTIFY_SERVICE_URL", "http://localhost:3001")
 # Share links: base URL comes from config, never from the request's Host header (callers control that header)
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "http://localhost:8000").rstrip("/")
 SHARE_LINK_TTL_HOURS = 24
+# A protected share link stops working after this many wrong passwords
+SHARE_LINK_MAX_PASSWORD_ATTEMPTS = 5
