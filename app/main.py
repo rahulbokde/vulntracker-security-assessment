@@ -109,6 +109,11 @@ class ScanOut(BaseModel):
         from_attributes = True
 
 
+class ScanSearchOut(BaseModel):
+    results: List[ScanOut]
+    count: int
+
+
 class ShareCreate(BaseModel):
     password: Optional[str] = Field(default=None, min_length=8, max_length=72)
 
@@ -229,15 +234,15 @@ def create_scan(
     return scan
 
 
-@app.get("/scans/search")
+@app.get("/scans/search", response_model=ScanSearchOut)
 def search_scans(
-    q: str,
+    q: str = Query(max_length=100),
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
     if not q or len(q) < 2:
         raise HTTPException(status_code=400, detail="Search query must be at least 2 characters")
-    results = search_scans_by_query(db, q)
+    results = search_scans_by_query(db, q, owner_id=current_user.id)
     return {"results": results, "count": len(results)}
 
 
@@ -247,7 +252,11 @@ def get_scan(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
-    scan = db.query(models.ScanResult).filter(models.ScanResult.id == scan_id).first()
+    # Same owner check as update and delete: another user's scan is reported as not found
+    scan = db.query(models.ScanResult).filter(
+        models.ScanResult.id == scan_id,
+        models.ScanResult.owner_id == current_user.id,
+    ).first()
     if not scan:
         raise HTTPException(status_code=404, detail="Scan not found")
     return scan
