@@ -9,7 +9,9 @@ ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
 
 RUN python -m venv /opt/venv
 COPY requirements.txt /tmp/requirements.txt
-RUN /opt/venv/bin/pip install --no-cache-dir --requirement /tmp/requirements.txt
+# pip and setuptools are only needed to install; removing them keeps them (and the packages they vendor) out of the image
+RUN /opt/venv/bin/pip install --no-cache-dir --requirement /tmp/requirements.txt \
+ && /opt/venv/bin/python -m pip uninstall --yes pip setuptools
 
 # ---- Stage 2: runtime image (no build tooling, no pip cache) ----
 FROM python:3.11.18-slim-trixie@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34 AS runtime
@@ -22,6 +24,14 @@ ENV PATH="/opt/venv/bin:${PATH}" \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     DATABASE_URL="sqlite:////data/vulntracker.db"
+
+# Debian security updates released after the base image was built (openssl, glibc and libzstd at the time of
+# writing), and no packaging tools at runtime: the system Python's pip, setuptools and wheel are removed too
+RUN export DEBIAN_FRONTEND=noninteractive \
+ && apt-get update \
+ && apt-get upgrade --yes --no-install-recommends \
+ && rm -rf /var/lib/apt/lists/* \
+ && /usr/local/bin/python -m pip uninstall --yes pip setuptools wheel
 
 # Fixed, unprivileged UID/GID so Kubernetes runAsNonRoot can verify the user
 RUN groupadd --system --gid 10001 app \

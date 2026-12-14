@@ -227,22 +227,23 @@ Good luck. If anything in the brief is ambiguous, document your assumption and p
 | Method | Path | Auth | Behaviour |
 | ------ | ---- | ---- | --------- |
 | `POST` | `/scans/{scan_id}/share` | Bearer token, scan owner only | Optional body `{"password": "..."}` (8–72 characters). Returns `{"share_url": "..."}`. Another user's scan returns 404, so scan ids are not confirmed. |
-| `GET` | `/share/{token}` | None (public) | Returns the scan without internal ids or owner. Send `?password=...` when the link has one. Unknown, expired and deleted links all return 404. |
+| `GET` | `/share/{token}` | None (public) | Returns the scan without internal ids or owner. For a protected link, send the password in the `X-Share-Password` header (preferred) or as `?password=...`. Unknown, expired, deleted and locked links all return 404. |
 
 Design choices:
 
 - **`share_url` host:** built from the `PUBLIC_BASE_URL` environment variable (default `http://localhost:8000`). It is never taken from the request's `Host` header, because the caller controls that header.
 - **Token:** 256 random bits from `secrets.token_urlsafe(32)`. Only its SHA-256 hash is stored, so a database leak does not expose live links. It is not a JWT, so it cannot be forged with the app's signing key.
 - **Expiry:** 24 hours (`SHARE_LINK_TTL_HOURS`), checked on every request.
-- **Password:** optional, stored only as a bcrypt hash and never logged.
+- **Password:** optional, stored only as a bcrypt hash and never logged. After 5 wrong passwords (`SHARE_LINK_MAX_PASSWORD_ATTEMPTS`) the link stops working; opening it with the right password does not use up attempts.
 - **Scan deletion:** deleting a scan deletes its links. SQLite reuses freed ids, so a leftover link could otherwise open a different, newer scan.
 - **Caching and referrers:** shared data is sent with `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
-- **Tests:** six tests in `tests/test_api.py` cover the points above.
+- **Logs:** the access log shows every share link as `/share/[redacted]`, so neither tokens nor `?password=` values reach the logs.
+- **Tests:** nine tests in `tests/test_api.py` cover the points above.
 
-Known gaps in this first version (reviewed in Task 2):
+The Task 2 review found two weaknesses in the first version of this feature (F-10 and F-11 in [`docs/findings.md`](docs/findings.md)). Both are fixed:
 
-- No limit on password guesses for a protected link.
-- The password travels in the URL, as the brief specifies, so it can end up in server access logs and browser history.
+- **Password guessing is limited:** 5 wrong passwords lock the link. Each attempt is reserved with a single database update before the bcrypt check, so parallel requests cannot get around the limit.
+- **The password no longer has to travel in the URL:** the `X-Share-Password` header keeps it out of server logs and browser history. `?password=` still works, as the brief requires, and the access log redacts it together with the token.
 
 ### Run with Docker (Task 4)
 
@@ -251,9 +252,16 @@ The `Dockerfile` packages the Python API (`app/`).
 ```bash
 docker build -t vulntracker-api .
 docker volume create vulntracker-data
+
+# JWT signing key: a file outside the image and the repository, readable by the container user (UID 10001)
+python3 -c "import secrets; print(secrets.token_urlsafe(48))" > "$HOME/vulntracker-jwt.key"
+chmod 0444 "$HOME/vulntracker-jwt.key"
+
 docker run -d --name vulntracker -p 8000:8000 \
   --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
   -v vulntracker-data:/data \
+  -v "$HOME/vulntracker-jwt.key:/run/secrets/jwt-secret-key:ro" \
+  -e JWT_SECRET_KEY_FILE=/run/secrets/jwt-secret-key \
   -e PUBLIC_BASE_URL=http://localhost:8000 \
   vulntracker-api
 curl http://localhost:8000/health
@@ -262,16 +270,24 @@ docker inspect --format '{{.State.Health.Status}}' vulntracker   # "healthy" aft
 
 | Requirement | How the image meets it |
 | ----------- | ---------------------- |
-| Minimal, pinned base image | `python:3.11.18-slim-trixie` pinned by digest. A two-stage build keeps installation tooling and the pip cache out of the final image. |
+| Minimal, pinned base image | `python:3.11.18-slim-trixie` pinned by digest, plus the Debian security updates released since that image was built. A two-stage build keeps installation tooling and the pip cache out of the final image, and pip, setuptools and wheel are removed from it. |
 | Non-root user | Runs as UID/GID 10001 with no login shell. The application code is owned by root and read-only to that user. |
 | `HEALTHCHECK` | Calls `/health` every 15 seconds with Python's standard library (the slim image has no `curl`). |
-| No secrets | Nothing secret in the Dockerfile or build arguments. `.dockerignore` is an allow-list: only `app/` and `requirements.txt` reach the build. |
+| No secrets | Nothing secret in the Dockerfile, the build arguments or the code. The JWT signing key is mounted at run time, and the app refuses to start without one. `.dockerignore` is an allow-list: only `app/` and `requirements.txt` reach the build. |
 
-Runtime settings are environment variables: `DATABASE_URL` (image default `sqlite:////data/vulntracker.db`), `PUBLIC_BASE_URL` and `NOTIFY_SERVICE_URL`. The command above also runs the container with a read-only root filesystem and no Linux capabilities.
+Runtime settings are environment variables:
 
-CI proves the image on every push (`docker` job in `.github/workflows/ci.yml`): it builds the image, runs it exactly as above, waits for the `HEALTHCHECK` to report healthy, checks that the process runs as UID 10001 and opens a real share link through the container.
+| Variable | Purpose |
+| -------- | ------- |
+| `JWT_SECRET_KEY_FILE` | Path to a file holding the JWT signing key (at least 32 bytes). Required; for local development `JWT_SECRET_KEY` with the key itself also works. There is no default: the app refuses to start without a key. |
+| `DATABASE_URL` | Database connection. Image default `sqlite:////data/vulntracker.db`. |
+| `PUBLIC_BASE_URL` | Base of the share links the API returns. |
+| `NOTIFY_SERVICE_URL` | Address of the notification service. |
+| `CORS_ALLOWED_ORIGINS` | Comma-separated browser origins allowed to call the API. Empty by default, which means no cross-origin access. |
 
-> Known gap until Task 3: `app/config.py` still holds the starter code's hard-coded keys, so they are inside the image as well. The Task 2 container scan is expected to report this.
+The command above also runs the container with a read-only root filesystem and no Linux capabilities.
+
+CI proves the image on every push (`docker` job in `.github/workflows/ci.yml`): it builds the image, runs it exactly as above, waits for the `HEALTHCHECK` to report healthy, checks that the process runs as UID 10001 and opens real share links, with and without a password, through the container. It also checks that a forged unsigned token is refused without revealing the key, and that no password or share token appears in the container log.
 
 ### Deploy with Helm (Task 4)
 
@@ -307,7 +323,7 @@ Other choices:
 - `/tmp` is a small in-memory volume so the root filesystem can stay read-only.
 - CI (`helm` job) runs `helm lint --strict`, checks that a missing digest is rejected, renders the chart and validates every manifest, including the `ExternalSecret` and `HTTPRoute` custom resources, with `kubeconform -strict`.
 
-> The chart already mounts the JWT key file and sets `JWT_SECRET_KEY_FILE`. The application starts reading it in Task 3, when the hard-coded key is removed from `app/config.py`.
+> The application reads the key from this file at start-up and refuses to start without it, so a missing secret stops the pod instead of letting it run with a weak key.
 
 ### Running the tests
 
@@ -316,4 +332,11 @@ pip install -r requirements-dev.txt
 pytest tests/ -v
 ```
 
-Test-only packages live in `requirements-dev.txt`, so they are not installed in the production image.
+Test-only packages live in `requirements-dev.txt`, so they are not installed in the production image. The tests give the app a random signing key themselves.
+
+### Security findings and fixes (Tasks 2 and 3)
+
+- [`docs/findings.md`](docs/findings.md): the 20 findings, how each one was rated and its current status.
+- [`docs/remediation-plan.md`](docs/remediation-plan.md): what was not fixed, why, the remaining risk and the controls that limit it.
+- [`reports/`](reports/): raw scan output before the fixes. [`reports/final/`](reports/final/): the same scans after them.
+- Each fix has a regression test in `tests/test_api.py`. The tests were committed before the fixes and marked as expected failures, so the CI history shows each one failing on the old code and passing once its fix landed.
