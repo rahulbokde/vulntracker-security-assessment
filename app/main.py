@@ -2,12 +2,13 @@ import hashlib
 import logging
 import re
 import secrets
-import traceback
+import uuid
 from datetime import datetime, timedelta
 from typing import List, Optional
 
 import httpx
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -15,6 +16,7 @@ from sqlalchemy.orm import Session
 import models
 from auth import create_access_token, get_current_user, get_password_hash, verify_password
 from config import (
+    CORS_ALLOWED_ORIGINS,
     NOTIFY_SERVICE_URL,
     PUBLIC_BASE_URL,
     SHARE_LINK_MAX_PASSWORD_ATTEMPTS,
@@ -53,30 +55,26 @@ app = FastAPI(
 )
 
 
-@app.middleware("http")
-async def cors_middleware(request: Request, call_next):
-    response = await call_next(request)
-    origin = request.headers.get("origin")
-    if origin:
-        response.headers["Access-Control-Allow-Origin"] = origin
-        response.headers["Access-Control-Allow-Credentials"] = "true"
-        response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
-        response.headers["Access-Control-Allow-Headers"] = "*"
-    return response
+# Cross-origin browser access only for origins listed in CORS_ALLOWED_ORIGINS, and never with credentials:
+# the API authenticates with bearer tokens, not cookies
+if CORS_ALLOWED_ORIGINS:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=CORS_ALLOWED_ORIGINS,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PATCH", "DELETE"],
+        allow_headers=["Authorization", "Content-Type", "X-Share-Password"],
+    )
 
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
-    logger.error("Unhandled exception on %s: %s", request.url, exc)
-    return JSONResponse(
-        status_code=500,
-        content={
-            "error": str(exc),
-            "type": type(exc).__name__,
-            "traceback": traceback.format_exc(),
-            "path": str(request.url),
-        },
+    # Details stay in the server log under a random id; the client only gets the id to quote to support
+    error_id = uuid.uuid4().hex
+    logger.error(
+        "Unhandled error %s on %s %s", error_id, request.method, _safe_path(request.url.path), exc_info=exc
     )
+    return JSONResponse(status_code=500, content={"detail": "Internal server error", "error_id": error_id})
 
 
 # ---------------------------------------------------------------------------
@@ -204,15 +202,12 @@ def register(payload: UserRegister, db: Session = Depends(get_db)):
 
 @app.post("/auth/login")
 def login(payload: UserLogin, db: Session = Depends(get_db)):
-    logger.info("Login attempt — username: %s password: %s", payload.username, payload.password)
     user = db.query(models.User).filter(models.User.username == payload.username).first()
     if not user or not verify_password(payload.password, user.hashed_password):
-        logger.warning(
-            "Failed login — username: '%s' password: '%s'",
-            payload.username,
-            payload.password,
-        )
+        # Never log the password. %r escapes line breaks, so a crafted username cannot forge log lines.
+        logger.warning("Failed login for username %r", payload.username)
         raise HTTPException(status_code=401, detail="Incorrect username or password")
+    logger.info("User %s logged in", user.id)
     token = create_access_token({"sub": user.username})
     return {"access_token": token, "token_type": "bearer"}
 

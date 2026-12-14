@@ -35,3 +35,6 @@ PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "http://localhost:8000").rstrip("
 SHARE_LINK_TTL_HOURS = 24
 # A protected share link stops working after this many wrong passwords
 SHARE_LINK_MAX_PASSWORD_ATTEMPTS = 5
+
+# Browser origins allowed to call the API, comma-separated. Empty (the default) means no cross-origin access.
+CORS_ALLOWED_ORIGINS = [o.strip() for o in os.getenv("CORS_ALLOWED_ORIGINS", "").split(",") if o.strip()]
