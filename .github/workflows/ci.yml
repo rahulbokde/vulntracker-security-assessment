@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: ["**"]
 
+# Read-only token for every job: nothing in CI writes to the repository.
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -19,7 +23,7 @@ jobs:
           python-version: "3.11"
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: pip install -r requirements-dev.txt
 
       - name: Run tests
         run: pytest tests/ -v
@@ -42,6 +46,99 @@ jobs:
       - name: Run tests
         run: npm test
         working-directory: notify
+
+  docker:
+    name: docker (build, run hardened, smoke test)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build image
+        run: docker build --pull -t vulntracker-api:ci .
+
+      - name: Run with read-only root filesystem and no capabilities
+        run: |
+          docker volume create vt-data
+          docker run -d --name vt -p 8000:8000 \
+            --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
+            -v vt-data:/data vulntracker-api:ci
+
+      - name: Wait for HEALTHCHECK to report healthy
+        run: |
+          for i in $(seq 1 30); do
+            status=$(docker inspect --format '{{.State.Health.Status}}' vt)
+            echo "health: $status"
+            if [ "$status" = "healthy" ]; then exit 0; fi
+            sleep 3
+          done
+          echo "container never became healthy"
+          exit 1
+
+      - name: Runs as the unprivileged user
+        run: test "$(docker exec vt id -u)" = "10001"
+
+      - name: Smoke test the share-link flow through the container
+        run: |
+          set -euo pipefail
+          base=http://localhost:8000
+          field() { python3 -c "import json, sys; print(json.load(sys.stdin)[sys.argv[1]])" "$1"; }
+          curl -fsS -X POST "$base/auth/register" -H 'Content-Type: application/json' \
+            -d '{"username":"ci","email":"ci@example.com","password":"ci-only-password"}' > /dev/null
+          token=$(curl -fsS -X POST "$base/auth/login" -H 'Content-Type: application/json' \
+            -d '{"username":"ci","password":"ci-only-password"}' | field access_token)
+          scan=$(curl -fsS -X POST "$base/scans" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+            -d '{"title":"CI smoke finding","severity":"low","affected_component":"ci"}' | field id)
+          url=$(curl -fsS -X POST "$base/scans/$scan/share" -H "Authorization: Bearer $token" | field share_url)
+          curl -fsS "$url" | grep -q '"CI smoke finding"'
+          echo "share link served by the container"
+
+      - name: Container logs
+        if: always()
+        run: docker logs vt || true
+
+  helm:
+    name: helm (lint, render, schema check)
+    runs-on: ubuntu-latest
+    env:
+      TEST_DIGEST: sha256:0000000000000000000000000000000000000000000000000000000000000000
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
+
+      - name: Lint chart
+        run: helm lint helm/vulntracker --strict --set image.digest="$TEST_DIGEST"
+
+      - name: Chart refuses an image without a digest
+        run: |
+          if helm template vulntracker helm/vulntracker --namespace vulntracker > /dev/null 2>&1; then
+            echo "chart rendered without image.digest"
+            exit 1
+          fi
+
+      - name: Render chart
+        run: |
+          helm template vulntracker helm/vulntracker --namespace vulntracker \
+            --set image.digest="$TEST_DIGEST" > rendered.yaml
+          cat rendered.yaml
+
+      - name: Validate manifests against Kubernetes and CRD schemas
+        run: |
+          curl -fsSLo kubeconform.tar.gz https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz
+          echo "9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883  kubeconform.tar.gz" | sha256sum -c -
+          tar -xzf kubeconform.tar.gz kubeconform
+          ./kubeconform -strict -summary \
+            -schema-location default \
+            -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+            rendered.yaml
 
   # TODO (candidates): Add the following security scanning jobs.
   # Tool selection is your decision — document your choices in findings.md.
