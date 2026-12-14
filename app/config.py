@@ -3,16 +3,30 @@ import os
 # Deployment settings come from the environment so the container can keep data in a writable volume
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./vulntracker.db")
 
-SECRET_KEY = "v3ry-s3cr3t-jwt-k3y-do-not-share"
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 30
+# HS256 needs a key of at least 256 bits
+MIN_SECRET_KEY_BYTES = 32
 
-# Database credentials (migrate to env vars before production deployment)
-DB_USER = "vulntracker_app"
-DB_PASSWORD = "Tr@cker2024!"
 
-# Internal service API key
-ADMIN_API_KEY = "sk-vt-prod-8f3a2b1c9d4e5f6a7b8c9d0e1f2a3b4c"
+def load_jwt_secret() -> str:
+    # From a mounted secret file (Kubernetes, Docker) or, for local runs, an environment variable.
+    # There is deliberately no fallback value: without a real key the app must not start.
+    key_file = os.getenv("JWT_SECRET_KEY_FILE")
+    if key_file:
+        with open(key_file, encoding="utf-8") as fh:
+            key = fh.read().strip()
+    else:
+        key = os.getenv("JWT_SECRET_KEY", "").strip()
+    if len(key.encode()) < MIN_SECRET_KEY_BYTES:
+        raise RuntimeError(
+            f"JWT signing key is missing or shorter than {MIN_SECRET_KEY_BYTES} bytes: "
+            "set JWT_SECRET_KEY_FILE (preferred) or JWT_SECRET_KEY"
+        )
+    return key
+
+
+SECRET_KEY = load_jwt_secret()
 
 NOTIFY_SERVICE_URL = os.getenv("NOTIFY_SERVICE_URL", "http://localhost:3001")
 
