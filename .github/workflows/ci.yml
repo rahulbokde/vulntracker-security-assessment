@@ -61,10 +61,16 @@ jobs:
 
       - name: Run with read-only root filesystem and no capabilities
         run: |
+          # Throwaway signing key for this run, mounted as a read-only file the way the Helm chart does it
+          python3 -c "import secrets; print(secrets.token_urlsafe(48))" > "$RUNNER_TEMP/jwt-secret-key"
+          chmod 0444 "$RUNNER_TEMP/jwt-secret-key"
           docker volume create vt-data
           docker run -d --name vt -p 8000:8000 \
             --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
-            -v vt-data:/data vulntracker-api:ci
+            -v vt-data:/data \
+            -v "$RUNNER_TEMP/jwt-secret-key:/run/secrets/jwt-secret-key:ro" \
+            -e JWT_SECRET_KEY_FILE=/run/secrets/jwt-secret-key \
+            vulntracker-api:ci
 
       - name: Wait for HEALTHCHECK to report healthy
         run: |
