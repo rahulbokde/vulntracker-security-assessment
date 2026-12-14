@@ -238,7 +238,6 @@ def b64url_json(data):
     return base64.urlsafe_b64encode(json.dumps(data).encode()).rstrip(b"=").decode()
 
 
-@pytest.mark.xfail(reason="F-01 not fixed yet")
 def test_unsigned_token_is_rejected_without_leaking_the_key():
     # F-01: a token with alg "none" must not log anyone in, and the error must not contain the key
     from config import SECRET_KEY
@@ -251,7 +250,6 @@ def test_unsigned_token_is_rejected_without_leaking_the_key():
     assert SECRET_KEY not in resp.text
 
 
-@pytest.mark.xfail(reason="F-02 not fixed yet")
 def test_signing_key_must_come_from_a_file_or_the_environment(tmp_path, monkeypatch):
     # F-02: no key built into the code; a missing or short key stops the app from starting
     from config import load_jwt_secret
@@ -269,7 +267,6 @@ def test_signing_key_must_come_from_a_file_or_the_environment(tmp_path, monkeypa
     assert load_jwt_secret() == "k" * 48
 
 
-@pytest.mark.xfail(reason="F-03 not fixed yet")
 def test_search_cannot_be_injected_and_returns_only_own_scans():
     # F-03
     alice = register_and_login()
@@ -285,7 +282,6 @@ def test_search_cannot_be_injected_and_returns_only_own_scans():
     assert [r["title"] for r in normal.json()["results"]] == ["Bob finding"]
 
 
-@pytest.mark.xfail(reason="F-04 not fixed yet")
 def test_cannot_read_another_users_scan():
     # F-04
     alice = register_and_login()
@@ -295,7 +291,6 @@ def test_cannot_read_another_users_scan():
     assert client.get(f"/scans/{scan_id}", headers=auth_headers(alice)).status_code == 200
 
 
-@pytest.mark.xfail(reason="F-05 not fixed yet")
 def test_passwords_are_never_logged(caplog):
     # F-05
     caplog.set_level(logging.DEBUG)
@@ -305,7 +300,6 @@ def test_passwords_are_never_logged(caplog):
     assert "second-wrong-pass" not in caplog.text
 
 
-@pytest.mark.xfail(reason="F-10 not fixed yet")
 def test_share_link_locks_after_repeated_wrong_passwords():
     # F-10
     from config import SHARE_LINK_MAX_PASSWORD_ATTEMPTS
@@ -321,7 +315,6 @@ def test_share_link_locks_after_repeated_wrong_passwords():
     assert client.get(path, params={"password": "correct-horse"}).status_code == 404
 
 
-@pytest.mark.xfail(reason="F-11 not fixed yet")
 def test_share_password_can_be_sent_in_a_header():
     # F-11: keeps the password out of the URL, so out of logs and browser history
     token = register_and_login()
@@ -330,7 +323,6 @@ def test_share_password_can_be_sent_in_a_header():
     assert client.get(path, headers={"X-Share-Password": "correct-horse"}).status_code == 200
 
 
-@pytest.mark.xfail(reason="F-11 not fixed yet")
 def test_share_links_are_redacted_in_the_access_log(caplog):
     # F-11: the token is a credential, and Uvicorn's access log records the full request path
     caplog.set_level(logging.INFO)
@@ -342,7 +334,6 @@ def test_share_links_are_redacted_in_the_access_log(caplog):
     assert "hunter22" not in caplog.text
 
 
-@pytest.mark.xfail(reason="F-12 not fixed yet")
 def test_unexpected_errors_do_not_reveal_details():
     # F-12
     def fail():
@@ -356,7 +347,6 @@ def test_unexpected_errors_do_not_reveal_details():
     assert resp.json()["error_id"]
 
 
-@pytest.mark.xfail(reason="F-13 not fixed yet")
 def test_cors_does_not_trust_any_origin():
     # F-13
     resp = client.get("/health", headers={"Origin": "https://attacker.example"})
@@ -364,7 +354,6 @@ def test_cors_does_not_trust_any_origin():
     assert "access-control-allow-credentials" not in resp.headers
 
 
-@pytest.mark.xfail(reason="F-16 not fixed yet")
 def test_deactivated_user_loses_access():
     # F-16
     token = register_and_login()
