@@ -1,5 +1,7 @@
 import os
 import sys
+from datetime import datetime, timedelta
+from urllib.parse import urlparse
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,6 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
 
 from database import Base, get_db  # noqa: E402
 from main import app  # noqa: E402
+import models  # noqa: E402
 
 TEST_DB_URL = "sqlite:///./test_vulntracker.db"
 engine = create_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
@@ -148,3 +151,72 @@ def test_delete_scan():
 
     resp = client.delete(f"/scans/{scan_id}", headers=auth_headers(token))
     assert resp.status_code == 204
+
+
+# ---------------------------------------------------------------------------
+# Shared report links
+# ---------------------------------------------------------------------------
+
+def create_scan_for(token, title="Shared finding"):
+    resp = client.post("/scans", json={
+        "title": title,
+        "severity": "high",
+        "affected_component": "billing API",
+    }, headers=auth_headers(token))
+    return resp.json()["id"]
+
+
+def share_path(token, scan_id, body=None):
+    resp = client.post(f"/scans/{scan_id}/share", json=body, headers=auth_headers(token))
+    assert resp.status_code == 201
+    return urlparse(resp.json()["share_url"]).path
+
+
+def test_share_link_returns_scan_without_login():
+    token = register_and_login()
+    path = share_path(token, create_scan_for(token))
+    resp = client.get(path)
+    assert resp.status_code == 200
+    assert resp.json()["title"] == "Shared finding"
+    assert "owner_id" not in resp.json()
+
+
+def test_cannot_share_another_users_scan():
+    alice = register_and_login()
+    scan_id = create_scan_for(alice)
+    bob = register_and_login("bob", "bob@example.com")
+    resp = client.post(f"/scans/{scan_id}/share", headers=auth_headers(bob))
+    assert resp.status_code == 404
+
+
+def test_share_link_password():
+    token = register_and_login()
+    path = share_path(token, create_scan_for(token), {"password": "correct-horse"})
+    assert client.get(path).status_code == 401
+    assert client.get(path, params={"password": "wrong-password"}).status_code == 401
+    assert client.get(path, params={"password": "correct-horse"}).status_code == 200
+
+
+def test_share_link_expires():
+    token = register_and_login()
+    path = share_path(token, create_scan_for(token))
+    db = TestingSessionLocal()
+    db.query(models.ShareLink).update({"expires_at": datetime.utcnow() - timedelta(seconds=1)})
+    db.commit()
+    db.close()
+    assert client.get(path).status_code == 404
+
+
+def test_unknown_share_token():
+    assert client.get("/share/not-a-real-token").status_code == 404
+
+
+def test_share_link_dies_with_its_scan():
+    alice = register_and_login()
+    scan_id = create_scan_for(alice)
+    path = share_path(alice, scan_id)
+    client.delete(f"/scans/{scan_id}", headers=auth_headers(alice))
+    # SQLite reuses the freed id, so a leftover link would expose this new scan
+    bob = register_and_login("bob", "bob@example.com")
+    create_scan_for(bob, title="Bob's private finding")
+    assert client.get(path).status_code == 404
