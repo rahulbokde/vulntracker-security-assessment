@@ -269,4 +269,51 @@ docker inspect --format '{{.State.Health.Status}}' vulntracker   # "healthy" aft
 
 Runtime settings are environment variables: `DATABASE_URL` (image default `sqlite:////data/vulntracker.db`), `PUBLIC_BASE_URL` and `NOTIFY_SERVICE_URL`. The command above also runs the container with a read-only root filesystem and no Linux capabilities.
 
+CI proves the image on every push (`docker` job in `.github/workflows/ci.yml`): it builds the image, runs it exactly as above, waits for the `HEALTHCHECK` to report healthy, checks that the process runs as UID 10001 and opens a real share link through the container.
+
 > Known gap until Task 3: `app/config.py` still holds the starter code's hard-coded keys, so they are inside the image as well. The Task 2 container scan is expected to report this.
+
+### Deploy with Helm (Task 4)
+
+The chart in `helm/vulntracker` deploys the API to Kubernetes.
+
+Prerequisites in the cluster:
+
+- [External Secrets Operator](https://external-secrets.io) with a `ClusterSecretStore` (default name `platform-secrets`) connected to the secrets manager (AWS Secrets Manager, HashiCorp Vault, Azure Key Vault, ...). The secret `vulntracker/api` must contain the property `jwt_secret_key`.
+- A [Gateway API](https://gateway-api.sigs.k8s.io) implementation with an HTTPS listener (default: `public-gateway` in namespace `gateway-system`).
+- A CNI that enforces `NetworkPolicy`, for example Calico or Cilium.
+- The image pushed to a registry and referenced by digest.
+
+```bash
+helm upgrade --install vulntracker helm/vulntracker \
+  --namespace vulntracker --create-namespace \
+  --set image.repository=ghcr.io/<owner>/vulntracker-api \
+  --set image.digest=sha256:<digest> \
+  --set publicBaseUrl=https://vulntracker.example.com \
+  --set route.hostname=vulntracker.example.com
+```
+
+| Requirement | How the chart meets it |
+| ----------- | ---------------------- |
+| Secrets from a secrets manager | An `ExternalSecret` pulls the JWT signing key from the secrets manager. It is mounted as a read-only file (`/var/run/secrets/vulntracker/jwt-secret-key`, mode 0440) and never appears in `values.yaml`, in a manifest or in an environment variable. |
+| Restricted network access | A `NetworkPolicy` denies all traffic except ingress from the Gateway namespace on port 8000 and egress to cluster DNS (plus the notify service when `notify.enabled=true`), so the cloud metadata endpoint and the internet are unreachable. The `HTTPRoute` exposes only `/auth`, `/scans` and `/share`; `/docs` and `/openapi.json` stay private. |
+| Resource limits | CPU, memory and ephemeral-storage requests and limits. |
+| Security contexts | Non-root UID/GID 10001, read-only root filesystem, no privilege escalation, all capabilities dropped, seccomp `RuntimeDefault`, no service-account token. |
+
+Other choices:
+
+- The chart refuses to render unless `image.digest` is a `sha256:` digest, so a mutable tag can never be deployed.
+- One replica with the `Recreate` strategy and a `ReadWriteOnce` volume, because SQLite allows only one writer. Production should move to PostgreSQL before scaling out.
+- `/tmp` is a small in-memory volume so the root filesystem can stay read-only.
+- CI (`helm` job) runs `helm lint --strict`, checks that a missing digest is rejected, renders the chart and validates every manifest, including the `ExternalSecret` and `HTTPRoute` custom resources, with `kubeconform -strict`.
+
+> The chart already mounts the JWT key file and sets `JWT_SECRET_KEY_FILE`. The application starts reading it in Task 3, when the hard-coded key is removed from `app/config.py`.
+
+### Running the tests
+
+```bash
+pip install -r requirements-dev.txt
+pytest tests/ -v
+```
+
+Test-only packages live in `requirements-dev.txt`, so they are not installed in the production image.
