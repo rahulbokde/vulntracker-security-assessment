@@ -1,0 +1,9 @@
+# Allow-list: the image only needs app/ and requirements.txt.
+*
+!app
+!requirements.txt
+**/__pycache__
+**/*.py[cod]
+**/*.db
+**/.env
+**/.env.*
