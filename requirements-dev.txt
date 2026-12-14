@@ -1,0 +1,2 @@
+# Test-only tools live here so they are never installed in the production image.
+-r requirements.txt

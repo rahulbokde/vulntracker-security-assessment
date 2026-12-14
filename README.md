@@ -243,3 +243,30 @@ Known gaps in this first version (reviewed in Task 2):
 
 - No limit on password guesses for a protected link.
 - The password travels in the URL, as the brief specifies, so it can end up in server access logs and browser history.
+
+### Run with Docker (Task 4)
+
+The `Dockerfile` packages the Python API (`app/`).
+
+```bash
+docker build -t vulntracker-api .
+docker volume create vulntracker-data
+docker run -d --name vulntracker -p 8000:8000 \
+  --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
+  -v vulntracker-data:/data \
+  -e PUBLIC_BASE_URL=http://localhost:8000 \
+  vulntracker-api
+curl http://localhost:8000/health
+docker inspect --format '{{.State.Health.Status}}' vulntracker   # "healthy" after about 15 seconds
+```
+
+| Requirement | How the image meets it |
+| ----------- | ---------------------- |
+| Minimal, pinned base image | `python:3.11.18-slim-trixie` pinned by digest. A two-stage build keeps installation tooling and the pip cache out of the final image. |
+| Non-root user | Runs as UID/GID 10001 with no login shell. The application code is owned by root and read-only to that user. |
+| `HEALTHCHECK` | Calls `/health` every 15 seconds with Python's standard library (the slim image has no `curl`). |
+| No secrets | Nothing secret in the Dockerfile or build arguments. `.dockerignore` is an allow-list: only `app/` and `requirements.txt` reach the build. |
+
+Runtime settings are environment variables: `DATABASE_URL` (image default `sqlite:////data/vulntracker.db`), `PUBLIC_BASE_URL` and `NOTIFY_SERVICE_URL`. The command above also runs the container with a read-only root filesystem and no Linux capabilities.
+
+> Known gap until Task 3: `app/config.py` still holds the starter code's hard-coded keys, so they are inside the image as well. The Task 2 container scan is expected to report this.
