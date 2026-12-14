@@ -1,0 +1,86 @@
+# Values for the VulnTracker API chart.
+# Nothing secret belongs here: the JWT signing key comes from the secrets manager (see "secrets").
+
+image:
+  repository: ghcr.io/rahulbokde/vulntracker-api
+  # Required at install time. The chart only deploys images by digest (sha256:...),
+  # so a tag can never be swapped underneath a running release.
+  digest: ""
+  pullPolicy: Always
+
+# Public URL used to build share links (README: "Shared report links").
+publicBaseUrl: https://vulntracker.example.com
+
+service:
+  port: 8000
+
+# Gateway API route. TLS terminates on the referenced Gateway listener. Only the API's own paths
+# are routed, so /docs and /openapi.json are not reachable from outside the cluster.
+route:
+  hostname: vulntracker.example.com
+  parentRefs:
+    - name: public-gateway
+      namespace: gateway-system
+      sectionName: https
+
+networkPolicy:
+  # Namespace of the Gateway data plane: the only source allowed to reach the API.
+  gatewayNamespace: gateway-system
+
+# The notify service has no authentication and is not deployed by this chart. If it runs in the
+# same namespace, set enabled: true so the API (and only the API) may reach it.
+notify:
+  enabled: false
+  url: http://vulntracker-notify:3001
+  port: 3001
+  podLabels:
+    app.kubernetes.io/name: vulntracker-notify
+
+secrets:
+  # External Secrets Operator copies the key from the secrets manager into a Secret
+  # that is mounted into the pod as a read-only file.
+  storeRef:
+    kind: ClusterSecretStore
+    name: platform-secrets
+  refreshInterval: 1h
+  remoteKey: vulntracker/api
+  jwtSecretKeyProperty: jwt_secret_key
+  mountPath: /var/run/secrets/vulntracker
+
+# SQLite allows one writer, so the API runs as a single replica on a ReadWriteOnce volume.
+# Scale out only after moving to PostgreSQL.
+persistence:
+  size: 1Gi
+  storageClassName: ""
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+    ephemeral-storage: 64Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+    ephemeral-storage: 128Mi
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  privileged: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  capabilities:
+    drop:
+      - ALL
+  seccompProfile:
+    type: RuntimeDefault
