@@ -15,7 +15,6 @@ from sqlalchemy.orm import sessionmaker
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
 
-# The app reads its JWT signing key from the environment; every test run gets a fresh random one
 os.environ.setdefault("JWT_SECRET_KEY", secrets.token_urlsafe(48))
 
 from database import Base, get_db  # noqa: E402
@@ -224,14 +223,13 @@ def test_share_link_dies_with_its_scan():
     scan_id = create_scan_for(alice)
     path = share_path(alice, scan_id)
     client.delete(f"/scans/{scan_id}", headers=auth_headers(alice))
-    # SQLite reuses the freed id, so a leftover link would expose this new scan
     bob = register_and_login("bob", "bob@example.com")
     create_scan_for(bob, title="Bob's private finding")
     assert client.get(path).status_code == 404
 
 
 # ---------------------------------------------------------------------------
-# Security regression tests (one per finding in docs/findings.md)
+# Security regression tests
 # ---------------------------------------------------------------------------
 
 def b64url_json(data):
@@ -239,7 +237,6 @@ def b64url_json(data):
 
 
 def test_unsigned_token_is_rejected_without_leaking_the_key():
-    # F-01: a token with alg "none" must not log anyone in, and the error must not contain the key
     from config import SECRET_KEY
 
     register_and_login()
@@ -251,7 +248,6 @@ def test_unsigned_token_is_rejected_without_leaking_the_key():
 
 
 def test_signing_key_must_come_from_a_file_or_the_environment(tmp_path, monkeypatch):
-    # F-02: no key built into the code; a missing or short key stops the app from starting
     from config import load_jwt_secret
 
     monkeypatch.delenv("JWT_SECRET_KEY_FILE", raising=False)
@@ -268,7 +264,6 @@ def test_signing_key_must_come_from_a_file_or_the_environment(tmp_path, monkeypa
 
 
 def test_search_cannot_be_injected_and_returns_only_own_scans():
-    # F-03
     alice = register_and_login()
     create_scan_for(alice, title="Alice private finding")
     bob = register_and_login("bob", "bob@example.com")
@@ -283,7 +278,6 @@ def test_search_cannot_be_injected_and_returns_only_own_scans():
 
 
 def test_cannot_read_another_users_scan():
-    # F-04
     alice = register_and_login()
     scan_id = create_scan_for(alice)
     bob = register_and_login("bob", "bob@example.com")
@@ -292,7 +286,6 @@ def test_cannot_read_another_users_scan():
 
 
 def test_passwords_are_never_logged(caplog):
-    # F-05
     caplog.set_level(logging.DEBUG)
     register_and_login(password="first-secret-pass")
     client.post("/auth/login", json={"username": "alice", "password": "second-wrong-pass"})
@@ -301,22 +294,18 @@ def test_passwords_are_never_logged(caplog):
 
 
 def test_share_link_locks_after_repeated_wrong_passwords():
-    # F-10
     from config import SHARE_LINK_MAX_PASSWORD_ATTEMPTS
 
     token = register_and_login()
     path = share_path(token, create_scan_for(token), {"password": "correct-horse"})
-    # The right password never uses up attempts
     for _ in range(SHARE_LINK_MAX_PASSWORD_ATTEMPTS + 1):
         assert client.get(path, params={"password": "correct-horse"}).status_code == 200
     for _ in range(SHARE_LINK_MAX_PASSWORD_ATTEMPTS):
         assert client.get(path, params={"password": "wrong-guess"}).status_code == 401
-    # Locked: now not even the right password opens it
     assert client.get(path, params={"password": "correct-horse"}).status_code == 404
 
 
 def test_share_password_can_be_sent_in_a_header():
-    # F-11: keeps the password out of the URL, so out of logs and browser history
     token = register_and_login()
     path = share_path(token, create_scan_for(token), {"password": "correct-horse"})
     assert client.get(path, headers={"X-Share-Password": "wrong-password"}).status_code == 401
@@ -324,7 +313,6 @@ def test_share_password_can_be_sent_in_a_header():
 
 
 def test_share_links_are_redacted_in_the_access_log(caplog):
-    # F-11: the token is a credential, and Uvicorn's access log records the full request path
     caplog.set_level(logging.INFO)
     logging.getLogger("uvicorn.access").info(
         '%s - "%s %s HTTP/%s" %d', "203.0.113.7:51234", "GET", "/share/abc123token?password=hunter22", "1.1", 200
@@ -335,7 +323,6 @@ def test_share_links_are_redacted_in_the_access_log(caplog):
 
 
 def test_unexpected_errors_do_not_reveal_details():
-    # F-12
     def fail():
         raise RuntimeError("internal detail /srv/app/config.py")
 
@@ -348,14 +335,12 @@ def test_unexpected_errors_do_not_reveal_details():
 
 
 def test_cors_does_not_trust_any_origin():
-    # F-13
     resp = client.get("/health", headers={"Origin": "https://attacker.example"})
     assert "access-control-allow-origin" not in resp.headers
     assert "access-control-allow-credentials" not in resp.headers
 
 
 def test_deactivated_user_loses_access():
-    # F-16
     token = register_and_login()
     db = TestingSessionLocal()
     db.query(models.User).update({"is_active": 0})
