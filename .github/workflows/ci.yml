@@ -6,7 +6,6 @@ on:
   pull_request:
     branches: ["**"]
 
-# Read-only token for every job: nothing in CI writes to the repository.
 permissions:
   contents: read
 
@@ -38,7 +37,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # Node.js 20 reached end of life in April 2026; 24 is a supported LTS release
       - name: Set up Node.js 24
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -67,7 +65,6 @@ jobs:
 
       - name: Run with read-only root filesystem and no capabilities
         run: |
-          # Throwaway signing key for this run, mounted as a read-only file the way the Helm chart does it
           python3 -c "import secrets; print(secrets.token_urlsafe(48))" > "$RUNNER_TEMP/jwt-secret-key"
           chmod 0444 "$RUNNER_TEMP/jwt-secret-key"
           docker volume create vt-data
@@ -181,12 +178,6 @@ jobs:
             -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
             rendered.yaml
 
-  # Security scans. Tool choices and how the results were triaged: docs/findings.md.
-  # Each scan ends with a gate that blocks the build: Semgrep ERROR findings; high, critical or
-  # unrated advisories in the Python dependencies; image vulnerabilities rated high or critical that
-  # have a fix; any failed Checkov check. npm audit of notify is reported but not gated, because that
-  # service is not deployed (docs/remediation-plan.md).
-
   sast:
     name: sast (Semgrep)
     runs-on: ubuntu-latest
@@ -281,7 +272,6 @@ jobs:
           import json, sys, urllib.request
 
           def severity(vuln):
-              # pip-audit has no severity field, so look up the GitHub advisory rating in OSV
               ids = [vuln["id"], *vuln.get("aliases", [])]
               for vid in sorted(ids, key=lambda i: not i.startswith("GHSA-")):
                   try:
@@ -430,8 +420,6 @@ jobs:
 
   publish-reports:
     name: publish reports to reports/
-    # Commits the raw JSON reports when the subject line of the pushed commit asks for it:
-    # [reports:baseline] writes reports/, [reports:final] writes reports/final/.
     if: >-
       github.event_name == 'push' &&
       (contains(github.event.head_commit.message, '[reports:baseline]') ||
@@ -452,7 +440,6 @@ jobs:
         env:
           HEAD_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
-          # Only the subject line decides, so a commit body can mention the tags safely
           subject="${HEAD_MESSAGE%%$'\n'*}"
           case "$subject" in
             *"[reports:final]"*) dest=reports/final; label=final ;;
