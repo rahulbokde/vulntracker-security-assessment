@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, or_
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
 
@@ -17,13 +17,29 @@ def get_db():
         db.close()
 
 
-def search_scans_by_query(db, query: str) -> list:
-    # Raw SQL used here for full-text search flexibility across multiple columns
-    sql = (
-        f"SELECT id, title, description, severity, status, cve_id, "
-        f"affected_component, owner_id, created_at FROM scan_results "
-        f"WHERE title LIKE '%{query}%' OR description LIKE '%{query}%' "
-        f"OR cve_id LIKE '%{query}%'"
+SEARCH_RESULT_LIMIT = 100
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def search_scans_by_query(db, query: str, owner_id: int) -> list:
+    import models
+
+    pattern = f"%{_escape_like(query)}%"
+    scan = models.ScanResult
+    return (
+        db.query(scan)
+        .filter(
+            scan.owner_id == owner_id,
+            or_(
+                scan.title.ilike(pattern, escape="\\"),
+                scan.description.ilike(pattern, escape="\\"),
+                scan.cve_id.ilike(pattern, escape="\\"),
+            ),
+        )
+        .order_by(scan.id)
+        .limit(SEARCH_RESULT_LIMIT)
+        .all()
     )
-    result = db.execute(text(sql))
-    return [dict(row._mapping) for row in result]

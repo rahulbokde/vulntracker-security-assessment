@@ -1,0 +1,71 @@
+image:
+  repository: ghcr.io/rahulbokde/vulntracker-api
+  digest: ""
+  pullPolicy: Always
+
+publicBaseUrl: https://vulntracker.example.com
+
+service:
+  port: 8000
+
+route:
+  hostname: vulntracker.example.com
+  parentRefs:
+    - name: public-gateway
+      namespace: gateway-system
+      sectionName: https
+
+networkPolicy:
+  gatewayNamespace: gateway-system
+
+notify:
+  enabled: false
+  url: http://vulntracker-notify:3001
+  port: 3001
+  podLabels:
+    app.kubernetes.io/name: vulntracker-notify
+
+secrets:
+  storeRef:
+    kind: ClusterSecretStore
+    name: platform-secrets
+  refreshInterval: 1h
+  remoteKey: vulntracker/api
+  jwtSecretKeyProperty: jwt_secret_key
+  mountPath: /var/run/secrets/vulntracker
+
+persistence:
+  size: 1Gi
+  storageClassName: ""
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+    ephemeral-storage: 64Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+    ephemeral-storage: 128Mi
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  privileged: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  capabilities:
+    drop:
+      - ALL
+  seccompProfile:
+    type: RuntimeDefault

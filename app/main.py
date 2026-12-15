@@ -1,21 +1,48 @@
+import hashlib
 import logging
-import traceback
-from datetime import datetime
+import re
+import secrets
+import uuid
+from datetime import datetime, timedelta
 from typing import List, Optional
 
 import httpx
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, status
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 import models
 from auth import create_access_token, get_current_user, get_password_hash, verify_password
-from config import NOTIFY_SERVICE_URL
+from config import (
+    CORS_ALLOWED_ORIGINS,
+    NOTIFY_SERVICE_URL,
+    PUBLIC_BASE_URL,
+    SHARE_LINK_MAX_PASSWORD_ATTEMPTS,
+    SHARE_LINK_TTL_HOURS,
+)
 from database import engine, get_db, search_scans_by_query
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+_SHARE_PATH = re.compile(r"^/+share/", re.IGNORECASE)
+
+
+def _safe_path(path: str) -> str:
+    return "/share/[redacted]" if _SHARE_PATH.match(path) else path
+
+
+class _RedactShareLinks(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple) and len(record.args) == 5:
+            client_addr, method, path, http_version, status_code = record.args
+            record.args = (client_addr, method, _safe_path(str(path)), http_version, status_code)
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_RedactShareLinks())
 
 models.Base.metadata.create_all(bind=engine)
 
@@ -26,30 +53,23 @@ app = FastAPI(
 )
 
 
-@app.middleware("http")
-async def cors_middleware(request: Request, call_next):
-    response = await call_next(request)
-    origin = request.headers.get("origin")
-    if origin:
-        response.headers["Access-Control-Allow-Origin"] = origin
-        response.headers["Access-Control-Allow-Credentials"] = "true"
-        response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
-        response.headers["Access-Control-Allow-Headers"] = "*"
-    return response
+if CORS_ALLOWED_ORIGINS:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=CORS_ALLOWED_ORIGINS,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PATCH", "DELETE"],
+        allow_headers=["Authorization", "Content-Type", "X-Share-Password"],
+    )
 
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
-    logger.error("Unhandled exception on %s: %s", request.url, exc)
-    return JSONResponse(
-        status_code=500,
-        content={
-            "error": str(exc),
-            "type": type(exc).__name__,
-            "traceback": traceback.format_exc(),
-            "path": str(request.url),
-        },
+    error_id = uuid.uuid4().hex
+    logger.error(
+        "Unhandled error %s on %s %s", error_id, request.method, _safe_path(request.url.path), exc_info=exc
     )
+    return JSONResponse(status_code=500, content={"detail": "Internal server error", "error_id": error_id})
 
 
 # ---------------------------------------------------------------------------
@@ -107,6 +127,33 @@ class ScanOut(BaseModel):
         from_attributes = True
 
 
+class ScanSearchOut(BaseModel):
+    results: List[ScanOut]
+    count: int
+
+
+class ShareCreate(BaseModel):
+    password: Optional[str] = Field(default=None, min_length=8, max_length=72)
+
+
+class ShareCreated(BaseModel):
+    share_url: str
+
+
+class SharedScanOut(BaseModel):
+    title: str
+    description: Optional[str]
+    severity: str
+    status: str
+    cve_id: Optional[str]
+    affected_component: str
+    remediation_notes: Optional[str]
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
@@ -120,6 +167,10 @@ def _fire_notify(event: str, payload: dict) -> None:
         )
     except Exception as exc:
         logger.warning("Notification service unreachable: %s", exc)
+
+
+def _hash_share_token(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
 
 
 # ---------------------------------------------------------------------------
@@ -145,15 +196,11 @@ def register(payload: UserRegister, db: Session = Depends(get_db)):
 
 @app.post("/auth/login")
 def login(payload: UserLogin, db: Session = Depends(get_db)):
-    logger.info("Login attempt — username: %s password: %s", payload.username, payload.password)
     user = db.query(models.User).filter(models.User.username == payload.username).first()
     if not user or not verify_password(payload.password, user.hashed_password):
-        logger.warning(
-            "Failed login — username: '%s' password: '%s'",
-            payload.username,
-            payload.password,
-        )
+        logger.warning("Failed login for username %r", payload.username)
         raise HTTPException(status_code=401, detail="Incorrect username or password")
+    logger.info("User %s logged in", user.id)
     token = create_access_token({"sub": user.username})
     return {"access_token": token, "token_type": "bearer"}
 
@@ -200,15 +247,15 @@ def create_scan(
     return scan
 
 
-@app.get("/scans/search")
+@app.get("/scans/search", response_model=ScanSearchOut)
 def search_scans(
-    q: str,
+    q: str = Query(max_length=100),
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
     if not q or len(q) < 2:
         raise HTTPException(status_code=400, detail="Search query must be at least 2 characters")
-    results = search_scans_by_query(db, q)
+    results = search_scans_by_query(db, q, owner_id=current_user.id)
     return {"results": results, "count": len(results)}
 
 
@@ -218,7 +265,10 @@ def get_scan(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
-    scan = db.query(models.ScanResult).filter(models.ScanResult.id == scan_id).first()
+    scan = db.query(models.ScanResult).filter(
+        models.ScanResult.id == scan_id,
+        models.ScanResult.owner_id == current_user.id,
+    ).first()
     if not scan:
         raise HTTPException(status_code=404, detail="Scan not found")
     return scan
@@ -270,6 +320,85 @@ def delete_scan(
         raise HTTPException(status_code=404, detail="Scan not found")
     db.delete(scan)
     db.commit()
+
+
+# ---------------------------------------------------------------------------
+# Shared report links
+# ---------------------------------------------------------------------------
+
+@app.post("/scans/{scan_id}/share", response_model=ShareCreated, status_code=201)
+def create_share_link(
+    scan_id: int,
+    payload: Optional[ShareCreate] = None,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    scan = db.query(models.ScanResult).filter(
+        models.ScanResult.id == scan_id,
+        models.ScanResult.owner_id == current_user.id,
+    ).first()
+    if not scan:
+        raise HTTPException(status_code=404, detail="Scan not found")
+
+    token = secrets.token_urlsafe(32)
+    password = payload.password if payload else None
+    link = models.ShareLink(
+        token_hash=_hash_share_token(token),
+        scan_id=scan.id,
+        created_by=current_user.id,
+        password_hash=get_password_hash(password) if password else None,
+        expires_at=datetime.utcnow() + timedelta(hours=SHARE_LINK_TTL_HOURS),
+    )
+    db.add(link)
+    db.commit()
+    logger.info("Share link %s created for scan %s by user %s", link.id, scan.id, current_user.id)
+    return {"share_url": f"{PUBLIC_BASE_URL}/share/{token}"}
+
+
+def _check_share_password(db: Session, link: models.ShareLink, password: Optional[str]) -> None:
+    if not password:
+        raise HTTPException(status_code=401, detail="Password required or incorrect")
+    reserved = (
+        db.query(models.ShareLink)
+        .filter(
+            models.ShareLink.id == link.id,
+            models.ShareLink.failed_attempts < SHARE_LINK_MAX_PASSWORD_ATTEMPTS,
+        )
+        .update({models.ShareLink.failed_attempts: models.ShareLink.failed_attempts + 1}, synchronize_session=False)
+    )
+    db.commit()
+    if not reserved:
+        logger.warning("Share link %s is locked after too many wrong passwords", link.id)
+        raise HTTPException(status_code=404, detail="Share link not found or expired")
+    if not verify_password(password, link.password_hash):
+        logger.warning("Share link %s: wrong password", link.id)
+        raise HTTPException(status_code=401, detail="Password required or incorrect")
+    db.query(models.ShareLink).filter(models.ShareLink.id == link.id).update(
+        {models.ShareLink.failed_attempts: models.ShareLink.failed_attempts - 1}, synchronize_session=False
+    )
+    db.commit()
+
+
+@app.get("/share/{token}", response_model=SharedScanOut)
+def read_shared_scan(
+    token: str,
+    response: Response,
+    password: Optional[str] = Query(default=None, max_length=72),
+    x_share_password: Optional[str] = Header(default=None, max_length=72),
+    db: Session = Depends(get_db),
+):
+    link = db.query(models.ShareLink).filter(
+        models.ShareLink.token_hash == _hash_share_token(token),
+    ).first()
+    if not link or link.expires_at <= datetime.utcnow() or link.scan is None:
+        raise HTTPException(status_code=404, detail="Share link not found or expired")
+    if link.password_hash:
+        _check_share_password(db, link, x_share_password or password)
+
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    logger.info("Share link %s opened", link.id)
+    return link.scan
 
 
 # ---------------------------------------------------------------------------
