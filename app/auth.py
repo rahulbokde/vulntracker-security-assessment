@@ -35,8 +35,6 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
 
 def decode_token(token: str) -> dict:
     try:
-        # One accepted algorithm, so unsigned ("none") and algorithm-confusion tokens are refused.
-        # Every PyJWT error becomes the same 401, which says nothing about the key.
         return jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM], options={"require": ["exp", "sub"]})
     except jwt.PyJWTError as exc:
         logger.debug("JWT rejected: %s", type(exc).__name__)
@@ -56,7 +54,6 @@ def get_current_user(
     if not username:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token payload")
     user = db.query(models.User).filter(models.User.username == username).first()
-    # Deactivated accounts lose access at once instead of when their token expires
     if not user or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found or inactive")
     return user

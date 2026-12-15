@@ -21,13 +21,10 @@ SEARCH_RESULT_LIMIT = 100
 
 
 def _escape_like(value: str) -> str:
-    # %, _ and \ typed by the user are literal characters, not LIKE wildcards
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def search_scans_by_query(db, query: str, owner_id: int) -> list:
-    # The search text is a bound parameter, never part of the SQL, and only the caller's own scans are searched.
-    # models imports Base from this module, so it is imported here rather than at the top.
     import models
 
     pattern = f"%{_escape_like(query)}%"

@@ -42,11 +42,10 @@ class ShareLink(Base):
     __tablename__ = "share_links"
 
     id = Column(Integer, primary_key=True, index=True)
-    token_hash = Column(String(64), unique=True, index=True, nullable=False)  # SHA-256 of the token, never the token itself
+    token_hash = Column(String(64), unique=True, index=True, nullable=False)
     scan_id = Column(Integer, ForeignKey("scan_results.id"), nullable=False, index=True)
     created_by = Column(Integer, ForeignKey("users.id"), nullable=False)
     password_hash = Column(String(200), nullable=True)
-    # Wrong passwords so far; the link locks at SHARE_LINK_MAX_PASSWORD_ATTEMPTS (config.py)
     failed_attempts = Column(Integer, nullable=False, default=0, server_default="0")
     expires_at = Column(DateTime, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)

@@ -27,7 +27,6 @@ from database import engine, get_db, search_scans_by_query
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# Share tokens are credentials (and a ?password= may sit next to them), so share URLs are never logged in full
 _SHARE_PATH = re.compile(r"^/+share/", re.IGNORECASE)
 
 
@@ -36,7 +35,6 @@ def _safe_path(path: str) -> str:
 
 
 class _RedactShareLinks(logging.Filter):
-    # Uvicorn access log arguments: client address, method, path with query string, HTTP version, status
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.args, tuple) and len(record.args) == 5:
             client_addr, method, path, http_version, status_code = record.args
@@ -55,8 +53,6 @@ app = FastAPI(
 )
 
 
-# Cross-origin browser access only for origins listed in CORS_ALLOWED_ORIGINS, and never with credentials:
-# the API authenticates with bearer tokens, not cookies
 if CORS_ALLOWED_ORIGINS:
     app.add_middleware(
         CORSMiddleware,
@@ -69,7 +65,6 @@ if CORS_ALLOWED_ORIGINS:
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
-    # Details stay in the server log under a random id; the client only gets the id to quote to support
     error_id = uuid.uuid4().hex
     logger.error(
         "Unhandled error %s on %s %s", error_id, request.method, _safe_path(request.url.path), exc_info=exc
@@ -146,7 +141,6 @@ class ShareCreated(BaseModel):
 
 
 class SharedScanOut(BaseModel):
-    # What an outside reader may see: no internal ids, no owner
     title: str
     description: Optional[str]
     severity: str
@@ -204,7 +198,6 @@ def register(payload: UserRegister, db: Session = Depends(get_db)):
 def login(payload: UserLogin, db: Session = Depends(get_db)):
     user = db.query(models.User).filter(models.User.username == payload.username).first()
     if not user or not verify_password(payload.password, user.hashed_password):
-        # Never log the password. %r escapes line breaks, so a crafted username cannot forge log lines.
         logger.warning("Failed login for username %r", payload.username)
         raise HTTPException(status_code=401, detail="Incorrect username or password")
     logger.info("User %s logged in", user.id)
@@ -272,7 +265,6 @@ def get_scan(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
-    # Same owner check as update and delete: another user's scan is reported as not found
     scan = db.query(models.ScanResult).filter(
         models.ScanResult.id == scan_id,
         models.ScanResult.owner_id == current_user.id,
@@ -366,7 +358,6 @@ def create_share_link(
 def _check_share_password(db: Session, link: models.ShareLink, password: Optional[str]) -> None:
     if not password:
         raise HTTPException(status_code=401, detail="Password required or incorrect")
-    # Reserve one attempt in a single UPDATE before the bcrypt check, so parallel guesses cannot exceed the limit
     reserved = (
         db.query(models.ShareLink)
         .filter(
@@ -382,7 +373,6 @@ def _check_share_password(db: Session, link: models.ShareLink, password: Optiona
     if not verify_password(password, link.password_hash):
         logger.warning("Share link %s: wrong password", link.id)
         raise HTTPException(status_code=401, detail="Password required or incorrect")
-    # Right password: give the reserved attempt back, so only wrong guesses count
     db.query(models.ShareLink).filter(models.ShareLink.id == link.id).update(
         {models.ShareLink.failed_attempts: models.ShareLink.failed_attempts - 1}, synchronize_session=False
     )
@@ -394,7 +384,6 @@ def read_shared_scan(
     token: str,
     response: Response,
     password: Optional[str] = Query(default=None, max_length=72),
-    # Preferred over ?password=, because headers are not written to access logs or browser history
     x_share_password: Optional[str] = Header(default=None, max_length=72),
     db: Session = Depends(get_db),
 ):
