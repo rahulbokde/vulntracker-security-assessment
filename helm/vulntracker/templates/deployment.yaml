@@ -6,7 +6,6 @@ metadata:
   labels:
     {{- include "vulntracker.labels" . | nindent 4 }}
 spec:
-  # SQLite allows a single writer: one replica, and the old pod stops before the new one starts.
   replicas: 1
   revisionHistoryLimit: 3
   strategy:
@@ -39,7 +38,6 @@ spec:
               value: {{ .Values.publicBaseUrl | quote }}
             - name: NOTIFY_SERVICE_URL
               value: {{ .Values.notify.url | quote }}
-            # Path to the key file, not the key itself
             - name: JWT_SECRET_KEY_FILE
               value: {{ printf "%s/jwt-secret-key" .Values.secrets.mountPath | quote }}
           securityContext:
@@ -71,7 +69,6 @@ spec:
         - name: data
           persistentVolumeClaim:
             claimName: {{ include "vulntracker.fullname" . }}-data
-        # Writable scratch space, because the root filesystem is read-only
         - name: tmp
           emptyDir:
             medium: Memory
@@ -79,5 +76,4 @@ spec:
         - name: secrets
           secret:
             secretName: {{ include "vulntracker.fullname" . }}-secrets
-            # Group-readable for GID 10001 (fsGroup); nobody can write to it
             defaultMode: 0440

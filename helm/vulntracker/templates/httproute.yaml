@@ -1,5 +1,3 @@
-# Public entry point through the Gateway API; TLS terminates on the Gateway listener.
-# Only the API's own paths are routed, so /docs and /openapi.json stay private.
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:

@@ -1,6 +1,3 @@
-{{/*
-Names and labels shared by every template.
-*/}}
 {{- define "vulntracker.name" -}}
 {{- .Chart.Name | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
@@ -25,9 +22,6 @@ app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
-{{/*
-Images are deployed by digest only, so the code that runs cannot change behind a tag.
-*/}}
 {{- define "vulntracker.image" -}}
 {{- $digest := required "image.digest is required: deploy the image by digest (sha256:...)" .Values.image.digest -}}
 {{- if not (regexMatch "^sha256:[a-f0-9]{64}$" $digest) -}}

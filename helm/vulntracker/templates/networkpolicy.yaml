@@ -1,4 +1,3 @@
-# Default deny for the API pods: only the traffic listed here is allowed, in either direction.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -14,7 +13,6 @@ spec:
     - Ingress
     - Egress
   ingress:
-    # Only the Gateway data plane, and only on the API port
     - from:
         - namespaceSelector:
             matchLabels:
@@ -23,7 +21,6 @@ spec:
         - protocol: TCP
           port: 8000
   egress:
-    # Cluster DNS only: this also blocks the cloud metadata endpoint and the internet
     - to:
         - namespaceSelector:
             matchLabels:
@@ -37,7 +34,6 @@ spec:
         - protocol: TCP
           port: 53
     {{- if .Values.notify.enabled }}
-    # Notify service in the same namespace
     - to:
         - podSelector:
             matchLabels:
