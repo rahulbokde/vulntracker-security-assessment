@@ -1,6 +1,6 @@
 # Security Automation Engineer — Take-Home Assignment
 
-> **Candidate solution:** my design notes and run instructions are in [Solution notes](#solution-notes) at the end of this file. The assignment brief below is unchanged.
+> **Candidate solution:** start with the one-page [executive summary](docs/executive-summary.md). Design notes and run instructions are in [Solution notes](#solution-notes) at the end of this file. The assignment brief below is unchanged.
 
 Welcome. This assignment is designed to reflect the real work of a Lead Security Automation Engineer: extending an existing service, identifying and assessing security risks, remediating them with code, and deploying it securely. There are no trick questions — we are evaluating your depth of knowledge, your judgment under constraints, and your ability to communicate risk.
 
@@ -334,8 +334,9 @@ pytest tests/ -v
 
 Test-only packages live in `requirements-dev.txt`, so they are not installed in the production image. The tests give the app a random signing key themselves.
 
-### Security findings and fixes (Tasks 2 and 3)
+### Security findings, fixes and summary (Tasks 2, 3 and 5)
 
+- [`docs/executive-summary.md`](docs/executive-summary.md): one page for leadership: the security posture before and after, the three largest remaining risks and the recommended next steps.
 - [`docs/findings.md`](docs/findings.md): the 20 findings, how each one was rated and its current status.
 - [`docs/remediation-plan.md`](docs/remediation-plan.md): what was not fixed, why, the remaining risk and the controls that limit it.
 - [`reports/`](reports/): raw scan output before the fixes. [`reports/final/`](reports/final/): the same scans after them.
